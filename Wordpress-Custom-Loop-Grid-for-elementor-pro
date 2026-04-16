@@ -1,0 +1,173 @@
+<?php
+/**
+ * Snippet Name: Tramigo Documents Final - Ultra-Search Edition
+ * Description: Fully synced with standard search (s), S&F Pro (_sf_s), and custom search (_s).
+ */
+
+if ( ! defined( 'ABSPATH' ) ) exit;
+
+add_action( 'elementor/widgets/register', function( $widgets_manager ) {
+
+    if ( ! class_exists( 'Skin_Tramigo_Ultra_Search' ) && class_exists( '\ElementorPro\Modules\LoopBuilder\Skins\Skin_Loop_Post' ) ) {
+        
+        class Skin_Tramigo_Ultra_Search extends \ElementorPro\Modules\LoopBuilder\Skins\Skin_Loop_Post {
+
+            public function get_id() { return 'tramigo-grouped-skin'; }
+            public function get_title() { return 'Grouped Layout (Tramigo)'; }
+
+            protected function get_top_parent( $term_id, $taxonomy ) {
+                $term = get_term( $term_id, $taxonomy );
+                if ( ! $term || is_wp_error( $term ) ) return false;
+                $top = $term;
+                while ( ! empty( $top->parent ) ) { $top = get_term( $top->parent, $taxonomy ); }
+                return $top;
+            }
+
+            public function render() {
+                $settings = $this->parent->get_settings_for_display();
+                $taxonomy = $settings['taxonomy'] ?? 'document-type';
+                $template_id = $settings['template_id'] ?? 0;
+                $items_per_page = (int)($settings['posts_per_page'] ?? 6);
+                $paged = max( 1, get_query_var( 'paged' ), get_query_var( 'page' ) );
+                
+                // --- ULTRA-SEARCH SYNC ---
+                $args = [ 
+                    'post_type'      => 'document', 
+                    'posts_per_page' => $items_per_page, 
+                    'paged'          => $paged, 
+                    'post_status'    => 'publish' 
+                ];
+
+                // Check all possible search parameters
+                $q_s = sanitize_text_field( $_GET['s'] ?? $_GET['_s'] ?? $_GET['_sf_s'] ?? '' );
+                if ( ! empty( $q_s ) ) { $args['s'] = $q_s; }
+
+                // Sync Archive Context
+                $obj = get_queried_object();
+                if ( $obj instanceof \WP_Term ) {
+                    $args['tax_query'] = [[ 'taxonomy' => $obj->taxonomy, 'field' => 'term_id', 'terms' => $obj->term_id ]];
+                }
+
+                $fresh_query = new \WP_Query( $args );
+                $posts = $fresh_query->posts;
+                $total_found = $fresh_query->found_posts;
+                $max_pages = $fresh_query->max_num_pages;
+                // --------------------------
+
+                if ( $template_id ) { $this->enqueue_loop_document_css_meta( $template_id ); }
+                
+                echo '<style>
+                    .results-count { margin-bottom: 20px; font-weight: 500; }
+                    .documents-grid { display: grid !important; align-items: stretch !important; grid-template-columns: repeat(' . (int)($settings['columns'] ?? 2) . ', 1fr); column-gap: '.((int)($settings['gap_col']['size'] ?? 50)).'px; row-gap: '.((int)($settings['gap_row']['size'] ?? 50)).'px; }
+                    .documents-grid > .elementor.e-loop-item { display: flex; height: '.('yes' === ($settings['equal_height'] ?? 'no') ? '100%' : 'auto').'; border-radius: 20px; }
+                    .documents-grid > .elementor.e-loop-item > .elementor.e-loop-item { display: flex; flex-direction: column; width: 100%; height: 100%; }
+                    .documents-grid .e-con { display: flex; flex-direction: column; height: 100%; }
+                    .documents-grid .elementor-widget-text-editor { flex-grow: 1; }
+                    .documents-grid .elementor-widget-button { margin-top: auto; }
+                    .doc-section-title { text-align: center; margin: 30px 0; font-size: 30px; font-weight: 700; color: #dc3232; }
+                    .doc-section-desc { text-align: center; margin: 0 auto 30px auto; }
+                    .tramigo-pagination-footer { margin-top: 50px; text-align: ' . esc_attr($settings['pagination_align'] ?? 'center') . '; clear: both; }
+                    .tramigo-pagination-footer .page-numbers { display: inline-block; padding: 10px 15px; margin: 0 5px; border: 1px solid #ddd; text-decoration: none; color: inherit; border-radius: 5px; }
+                    .tramigo-pagination-footer .page-numbers.current { background: #eee; font-weight: bold; border-color: #999; }
+                    @media (max-width: 1024px) { .documents-grid { grid-template-columns: repeat(' . (int)($settings['columns_tablet'] ?? $settings['columns'] ?? 2) . ', 1fr); } }
+                    @media (max-width: 767px) { .documents-grid { grid-template-columns: repeat(' . (int)($settings['columns_mobile'] ?? 1) . ', 1fr); } }
+                </style>';
+
+                echo '<div class="documents-loop">';
+                if ('yes' === ($settings['show_result_count'] ?? 'yes')) { echo '<div class="results-count">' . esc_html($total_found) . ' ' . esc_html($settings['result_count_text'] ?? 'Results Found') . '</div>'; }
+                
+                if ( empty( $posts ) ) { echo '<div style="text-align:center; padding:40px; border:1px dashed #ccc;">No documents match your search.</div>'; return; }
+
+                $all_rendered_ids = []; $groups = [];
+                foreach ( $posts as $p ) {
+                    $id = (is_object($p)) ? $p->ID : $p;
+                    $terms = wp_get_post_terms( $id, $taxonomy );
+                    if ( empty( $terms ) ) continue;
+                    $parent = $this->get_top_parent( $terms[0]->term_id, $taxonomy );
+                    if ( $parent ) { $groups[$parent->term_id]['t'] = $parent; $groups[$parent->term_id]['p'][] = $id; }
+                }
+
+                foreach( $groups as $g ) { 
+                    $all_rendered_ids = array_merge($all_rendered_ids, $g['p']);
+                    $this->render_grouped_section($g['t']->name, $g['t']->description, $g['p'], $template_id, $settings); 
+                }
+
+                $post_ids = array_map(function($p){ return (is_object($p)) ? $p->ID : $p; }, $posts);
+                $missing_ids = array_diff($post_ids, $all_rendered_ids);
+                if (!empty($missing_ids)) $this->render_grouped_section('Other Documents', '', $missing_ids, $template_id, $settings);
+
+                if ( ! empty($settings['pagination_type']) && 'none' !== $settings['pagination_type'] && $max_pages > 1 ) {
+                    echo '<div class="tramigo-pagination-footer">'.paginate_links(['total'=>$max_pages, 'current'=>$paged, 'show_all'=>('yes'!==($settings['pagination_numbers_shorten']??'no')), 'prev_next'=>('numbers'!==$settings['pagination_type']), 'prev_text'=>esc_html($settings['pagination_prev_label']??'« Previous'), 'next_text'=>esc_html($settings['pagination_next_label']??'Next »'), 'mid_size'=>(int)($settings['pagination_page_limit']??5)]).'</div>';
+                }
+                echo '</div>';
+                wp_reset_postdata();
+            }
+
+            protected function render_grouped_section( $title, $description, $post_ids, $template_id, $settings ) {
+                if ('yes' === ($settings['show_titles'] ?? 'yes')) echo '<h2 class="doc-section-title">' . esc_html($title) . '</h2>';
+                if ('yes' === ($settings['show_descriptions'] ?? 'yes') && !empty($description)) echo '<div class="doc-section-desc">'.wp_kses_post(wpautop($description)).'</div>';
+                echo '<div class="documents-grid">';
+                foreach ( $post_ids as $pid ) {
+                    global $post; $post = get_post($pid); setup_postdata($post);
+                    echo '<div class="elementor e-loop-item">'.\Elementor\Plugin::instance()->frontend->get_builder_content_for_display($template_id, true).'</div>';
+                }
+                echo '</div>';
+                wp_reset_postdata();
+            }
+        }
+    }
+
+    if ( ! class_exists( 'Tramigo_Ultra_Search_Widget' ) && class_exists( '\ElementorPro\Modules\LoopBuilder\Widgets\Base' ) ) {
+        class Tramigo_Ultra_Search_Widget extends \ElementorPro\Modules\LoopBuilder\Widgets\Base {
+            public function get_name() { return 'tramigo_final_loop'; }
+            public function get_title() { return 'Tramigo Documents Loop Grid'; }
+            public function get_icon() { return 'eicon-loop-builder'; }
+            protected function register_skins() { $this->add_skin( new \Skin_Tramigo_Ultra_Search( $this ) ); }
+            protected function register_controls() {
+                parent::register_controls();
+                $this->update_control('_skin', [ 'label' => 'Choose template type' ]);
+                $this->start_injection(['of' => 'template_id']);
+                $this->add_responsive_control('columns', [ 'label' => 'Columns', 'type' => \Elementor\Controls_Manager::NUMBER, 'default' => 2, 'min' => 1, 'max' => 6, 'separator' => 'before' ]);
+                $this->add_control('posts_per_page', [ 'label' => 'Items Per Page', 'type' => \Elementor\Controls_Manager::NUMBER, 'default' => 6, 'min' => 1 ]);
+                $this->add_control('masonry', [ 'label' => 'Masonry', 'type' => \Elementor\Controls_Manager::SWITCHER, 'default' => '' ]);
+                $this->add_control('equal_height', [ 'label' => 'Equal height', 'type' => \Elementor\Controls_Manager::SWITCHER, 'default' => 'yes' ]);
+                $this->add_control('alternate_template', [ 'label' => 'Apply an alternate template', 'type' => \Elementor\Controls_Manager::SWITCHER, 'default' => '', 'separator' => 'before' ]);
+                $this->end_injection();
+
+                $this->start_controls_section('section_grouping', ['label' => 'Grouping & Results']);
+                $this->add_control('show_result_count', ['label' => 'Show Result Count', 'type' => \Elementor\Controls_Manager::SWITCHER, 'default' => 'yes']);
+                $this->add_control('result_count_text', ['label' => 'Count Label', 'type' => \Elementor\Controls_Manager::TEXT, 'default' => 'Results Found', 'condition' => ['show_result_count'=>'yes']]);
+                $this->add_control('taxonomy', ['label' => 'Taxonomy', 'type' => \Elementor\Controls_Manager::TEXT, 'default' => 'document-type', 'separator' => 'before']);
+                $this->add_control('show_titles', ['label' => 'Show Group Titles', 'type' => \Elementor\Controls_Manager::SWITCHER, 'default' => 'yes']);
+                $this->add_control('show_descriptions', ['label' => 'Show Group Descriptions', 'type' => \Elementor\Controls_Manager::SWITCHER, 'default' => 'yes']);
+                $this->end_controls_section();
+
+                $this->start_controls_section('style_result_count', ['label' => 'Result Count Text', 'tab' => \Elementor\Controls_Manager::TAB_STYLE, 'condition' => ['show_result_count' => 'yes']]);
+                $this->add_responsive_control('count_align', ['label' => 'Alignment', 'type' => \Elementor\Controls_Manager::CHOOSE, 'options' => ['left' => ['title' => 'Left', 'icon' => 'eicon-text-align-left'], 'center' => ['title' => 'Center', 'icon' => 'eicon-text-align-center'], 'right' => ['title' => 'Right', 'icon' => 'eicon-text-align-right']], 'selectors' => ['{{WRAPPER}} .results-count' => 'text-align: {{VALUE}};']]);
+                $this->add_control('count_color', ['label' => 'Text Color', 'type' => \Elementor\Controls_Manager::COLOR, 'selectors' => ['{{WRAPPER}} .results-count' => 'color: {{VALUE}};']]);
+                $this->add_group_control(\Elementor\Group_Control_Typography::get_type(), ['name' => 'count_typo', 'selector' => '{{WRAPPER}} .results-count']);
+                $this->add_responsive_control('count_margin', ['label' => 'Margin', 'type' => \Elementor\Controls_Manager::DIMENSIONS, 'selectors' => ['{{WRAPPER}} .results-count' => 'margin: {{TOP}}{{UNIT}} {{RIGHT}}{{UNIT}} {{BOTTOM}}{{UNIT}} {{LEFT}}{{UNIT}};']]);
+                $this->end_controls_section();
+
+                $this->start_controls_section('style_titles', ['label' => 'Group Titles', 'tab' => \Elementor\Controls_Manager::TAB_STYLE]);
+                $this->add_control('t_color_p', ['label' => 'Color', 'type' => \Elementor\Controls_Manager::COLOR, 'selectors' => ['{{WRAPPER}} .doc-section-title' => 'color: {{VALUE}};']]);
+                $this->add_group_control(\Elementor\Group_Control_Typography::get_type(), ['name' => 't_typo_p', 'selector' => '{{WRAPPER}} .doc-section-title']);
+                $this->end_controls_section();
+
+                $this->start_controls_section('style_descriptions', ['label' => 'Group Descriptions', 'tab' => \Elementor\Controls_Manager::TAB_STYLE]);
+                $this->add_control('td_color', ['label' => 'Color', 'type' => \Elementor\Controls_Manager::COLOR, 'selectors' => ['{{WRAPPER}} .doc-section-desc' => 'color: {{VALUE}};']]);
+                $this->add_group_control(\Elementor\Group_Control_Typography::get_type(), ['name' => 'td_typo_p', 'selector' => '{{WRAPPER}} .doc-section-desc']);
+                $this->add_responsive_control('td_max_width', ['label' => 'Max Width', 'type' => \Elementor\Controls_Manager::SLIDER, 'size_units' => ['px', '%'], 'range' => ['px' => ['min' => 0, 'max' => 1200]], 'selectors' => ['{{WRAPPER}} .doc-section-desc' => 'max-width: {{SIZE}}{{UNIT}};']]);
+                $this->end_controls_section();
+
+                $this->start_controls_section('style_grid', ['label' => 'Grid Gaps', 'tab' => \Elementor\Controls_Manager::TAB_STYLE]);
+                $this->add_responsive_control('gap_col', ['label' => 'Column Gap', 'type' => \Elementor\Controls_Manager::SLIDER, 'default' => ['size'=>50], 'range' => ['px'=>['min'=>0,'max'=>100]]]);
+                $this->add_responsive_control('gap_row', ['label' => 'Row Gap', 'type' => \Elementor\Controls_Manager::SLIDER, 'default' => ['size'=>50], 'range' => ['px'=>['min'=>0,'max'=>100]]]);
+                $this->end_controls_section();
+
+                $this->update_control('_skin', ['default' => 'tramigo-grouped-skin']);
+            }
+        }
+        $widgets_manager->register( new Tramigo_Ultra_Search_Widget() );
+    }
+}, 99 );
